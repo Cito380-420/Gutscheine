@@ -507,6 +507,71 @@ async function viewCreate(main) {
   );
 }
 
+async function viewSettings(main) {
+  // --- Anzeigename ---
+  const nameInput = h('input', { id: 's-name', maxlength: '40', required: true, value: state.user.displayName, autocomplete: 'nickname' });
+  const nameError = h('p', { class: 'form-error', role: 'alert' });
+  const nameSubmit = h('button', { type: 'submit', class: 'btn btn-accent' }, 'Speichern');
+
+  async function saveName(e) {
+    e.preventDefault();
+    nameError.textContent = '';
+    nameSubmit.disabled = true;
+    try {
+      const { user } = await api('PATCH', '/api/account', { displayName: nameInput.value });
+      state.user = user;
+      toast('Anzeigename gespeichert. ✨');
+      render();
+    } catch (err) {
+      nameError.textContent = err.message;
+      nameSubmit.disabled = false;
+    }
+  }
+
+  // --- Passwort ---
+  const current = h('input', { id: 's-pw-current', type: 'password', required: true, autocomplete: 'current-password' });
+  const next = h('input', { id: 's-pw-new', type: 'password', required: true, minlength: '6', autocomplete: 'new-password' });
+  const repeat = h('input', { id: 's-pw-repeat', type: 'password', required: true, autocomplete: 'new-password' });
+  const pwError = h('p', { class: 'form-error', role: 'alert' });
+  const pwSubmit = h('button', { type: 'submit', class: 'btn btn-accent' }, 'Passwort ändern');
+
+  async function savePassword(e) {
+    e.preventDefault();
+    pwError.textContent = '';
+    if (next.value !== repeat.value) {
+      pwError.textContent = 'Die zwei neuen Passwörter sind nicht gleich.';
+      return;
+    }
+    pwSubmit.disabled = true;
+    try {
+      await api('POST', '/api/account/password', { currentPassword: current.value, newPassword: next.value });
+      current.value = next.value = repeat.value = '';
+      toast('Passwort geändert. 🔐');
+    } catch (err) {
+      pwError.textContent = err.message;
+    }
+    pwSubmit.disabled = false;
+  }
+
+  fill(main,
+    sectionHead('Einstellungen', `Angemeldet als @${state.user.username}`),
+    h('div', { class: 'settings-grid' },
+      h('form', { class: 'card', onsubmit: saveName },
+        h('h2', { class: 'card-title' }, 'Anzeigename'),
+        field('So sehen dich die anderen', 's-name', nameInput),
+        nameError,
+        nameSubmit),
+      h('form', { class: 'card', onsubmit: savePassword },
+        h('h2', { class: 'card-title' }, 'Passwort ändern'),
+        field('Aktuelles Passwort', 's-pw-current', current),
+        field('Neues Passwort', 's-pw-new', next, h('span', { class: 'hint' }, 'Mindestens 6 Zeichen.')),
+        field('Neues Passwort wiederholen', 's-pw-repeat', repeat),
+        pwError,
+        pwSubmit,
+        h('p', { class: 'hint card-note' }, 'Andere Geräte, auf denen du angemeldet bist, werden dabei abgemeldet.'))),
+  );
+}
+
 // --------------------------------------------------------------------------
 // Login / Registrierung
 // --------------------------------------------------------------------------
@@ -537,6 +602,7 @@ function renderAuth() {
   const pwHint = h('span', { class: 'hint' }, 'Mindestens 6 Zeichen.');
 
   const heading = h('h2');
+  const forgot = h('p', { class: 'hint auth-note' }, 'Passwort vergessen? Die Person, die die Seite betreibt, kann es zurücksetzen.');
   const error = h('p', { class: 'form-error', role: 'alert' });
   const submit = h('button', { type: 'submit', class: 'btn btn-accent btn-big btn-block' });
   const segLogin = h('button', { type: 'button', onclick: () => setMode('login') }, 'Anmelden');
@@ -550,6 +616,7 @@ function renderAuth() {
     segRegister.classList.toggle('active', reg);
     nameField.hidden = !reg;
     pwHint.hidden = !reg;
+    forgot.hidden = reg;
     inviteField.hidden = !reg || !state.inviteRequired;
     invite.required = !inviteField.hidden;
     password.autocomplete = reg ? 'new-password' : 'current-password';
@@ -595,7 +662,8 @@ function renderAuth() {
         field('Passwort', 'a-pw', password, pwHint),
         inviteField,
         error,
-        submit)),
+        submit,
+        forgot)),
   );
 }
 
@@ -607,6 +675,7 @@ const ROUTES = {
   '': { view: viewReceived, label: 'Für mich' },
   gesendet: { view: viewSent, label: 'Von mir' },
   neu: { view: viewCreate },
+  einstellungen: { view: viewSettings },
 };
 
 const currentRoute = () => {
@@ -660,6 +729,8 @@ function render() {
       h('a', { class: 'brand', href: '#/' }, h('span', { class: 'brand-icon' }, '🎟️'), 'Gutschein-Heftli'),
       h('div', { class: 'whoami' },
         h('span', { class: 'hello' }, 'Hallo, ', h('strong', {}, state.user.displayName), ' 👋'),
+        h('a', { class: `btn btn-small${route === 'einstellungen' ? ' active' : ''}`, href: '#/einstellungen', title: 'Einstellungen' },
+          '⚙️', h('span', { class: 'btn-label' }, ' Einstellungen')),
         h('button', { class: 'btn btn-small', onclick: logout }, 'Abmelden'))),
     h('nav', { class: 'tabs' },
       tab('', 'tab-received'),

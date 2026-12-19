@@ -362,6 +362,35 @@ async function handleApi(request, env, url) {
     return json({ users: results.map(publicUser) });
   }
 
+  // --- Einstellungen ------------------------------------------------------
+
+  if (path === '/api/account' && method === 'PATCH') {
+    const body = await readJson(request);
+    const displayName = clean(body.displayName);
+    if (!displayName) throw new HttpError(400, 'Der Anzeigename darf nicht leer sein.');
+    if (displayName.length > 40) throw new HttpError(400, 'Der Anzeigename darf höchstens 40 Zeichen lang sein.');
+    await env.DB.prepare('UPDATE users SET display_name = ? WHERE id = ?').bind(displayName, user.id).run();
+    return json({ user: { ...user, displayName } });
+  }
+
+  if (path === '/api/account/password' && method === 'POST') {
+    await checkRateLimit(request, env);
+    const body = await readJson(request);
+    const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const next = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (next.length < 6 || next.length > 200) throw new HttpError(400, 'Das neue Passwort muss mindestens 6 Zeichen lang sein.');
+
+    const row = await env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first();
+    if (!(await verifyPassword(current, row.password_hash))) throw new HttpError(400, 'Das aktuelle Passwort stimmt nicht.');
+
+    // Neues Passwort speichern und alle anderen Geräte abmelden (dieses bleibt eingeloggt)
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(next), user.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(user.id, getCookie(request, 'sid')),
+    ]);
+    return json({ ok: true });
+  }
+
   // --- Gutscheine ---------------------------------------------------------
 
   if (path === '/api/vouchers' && method === 'GET') {

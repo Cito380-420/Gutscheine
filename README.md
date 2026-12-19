@@ -7,6 +7,8 @@ Kleine Webseite, um sich gegenseitig (herrlich unnötige) Gutscheine auszustelle
 - Einlösbar 1–99 Mal oder unbegrenzt, optional mit Ablaufdatum
 - Die beschenkte Person löst ein, die schenkende Person sieht wann
 - Zurückziehen geht nur, solange noch nichts eingelöst wurde
+- Überraschungen: Gutscheine erst ab einem bestimmten Datum sichtbar (z. B. Geburtstag)
+- Einstellungen: Anzeigename und Passwort ändern
 
 Läuft als **Cloudflare Worker** mit **D1**-Datenbank (SQLite bei Cloudflare).
 
@@ -41,11 +43,25 @@ Im Dashboard unter *Workers & Pages → Worker → Settings → Variables and Se
 
 Lokal kann man `INVITE_CODE` in einer Datei `.dev.vars` setzen (`INVITE_CODE=abc`). Diese Datei wird nicht committet.
 
+## Passwort vergessen
+
+Wer sein Passwort vergessen hat, kann es nicht selbst zurücksetzen (es gibt keine E-Mail-Adressen).
+Die Person, die die Seite betreibt, setzt es so neu:
+
+```bash
+npm run reset-password -- <benutzername> <neues-passwort>          # online
+npm run reset-password -- <benutzername> <neues-passwort> --local  # lokale Test-Datenbank
+```
+
+Dafür braucht es ein `npx wrangler login` mit Zugriff auf das Cloudflare-Konto.
+
 ## Aufbau
 
 ```
 src/worker.js    Backend (Cloudflare Worker): Login, Sessions, Gutschein-API, D1
 wrangler.jsonc   Cloudflare-Konfiguration
+scripts/
+  reset-password.mjs  Passwort eines Kontos zurücksetzen
 public/
   index.html     Grundgerüst
   style.css      Aussehen

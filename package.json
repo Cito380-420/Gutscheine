@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "start": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "reset-password": "node scripts/reset-password.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.176.0"
