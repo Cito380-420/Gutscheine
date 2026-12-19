@@ -8,6 +8,7 @@ const $app = document.getElementById('app');
 const state = {
   user: null,
   newCount: 0,
+  freshIds: new Set(), // Gutscheine, die in dieser Sitzung als neu angezeigt wurden
   inviteRequired: false,
 };
 
@@ -227,7 +228,7 @@ function ticket(v, box, { preview = false } = {}) {
     h('div', { class: 'ticket-body' },
       h('div', { class: 'ticket-meta' },
         h('span', {}, received ? 'von ' : 'für ', h('strong', {}, received ? v.from.displayName : v.to.displayName)),
-        v.isNew ? h('span', { class: 'badge-new' }, 'Neu!') : null,
+        v.isNew && !done ? h('span', { class: 'badge-new' }, 'Neu!') : null,
       ),
       h('h3', { class: 'ticket-title' }, v.title),
       v.description ? h('p', { class: 'ticket-desc' }, v.description) : null,
@@ -287,7 +288,15 @@ async function withdraw(v) {
 async function viewReceived(main) {
   const { vouchers } = await api('GET', '/api/vouchers?box=received');
   state.newCount = 0;
-  document.querySelector('.tab-badge')?.remove();
+  updateBadge();
+
+  // Der Server merkt sich beim Laden, dass die Gutscheine angeschaut wurden.
+  // Damit "Neu!" nicht gleich beim nächsten Neuzeichnen (z. B. nach dem Einlösen)
+  // verschwindet, bleibt es bis zum Neuladen der Seite stehen.
+  for (const v of vouchers) {
+    if (v.isNew) state.freshIds.add(v.id);
+    v.isNew = state.freshIds.has(v.id);
+  }
 
   const open = vouchers.filter((v) => v.status === 'open');
   const done = vouchers.filter((v) => v.status !== 'open');
@@ -585,33 +594,58 @@ const currentRoute = () => {
 async function logout() {
   try { await api('POST', '/api/logout'); } catch { /* egal */ }
   state.user = null;
+  state.newCount = 0;
+  state.freshIds.clear();
   history.replaceState(null, '', location.pathname);
   render();
+}
+
+/** Zahl neben "Für mich" auf den aktuellen Stand bringen */
+function updateBadge() {
+  const tab = document.getElementById('tab-received');
+  if (!tab) return;
+  tab.querySelector('.tab-badge')?.remove();
+  if (state.newCount > 0) {
+    tab.append(h('span', { class: 'tab-badge', 'aria-label': `${state.newCount} neu` }, state.newCount));
+  }
+}
+
+/** Beim Server nachfragen, ob inzwischen neue Gutscheine angekommen sind */
+async function checkForNew() {
+  if (!state.user) return;
+  try {
+    const me = await api('GET', '/api/me');
+    if (!me.user) return;
+    const hasNew = me.newCount > 0;
+    state.newCount = me.newCount;
+    // Schaut man gerade "Für mich" an, die neuen Gutscheine gleich anzeigen
+    if (hasNew && currentRoute() === '' && !document.querySelector('dialog[open]')) render();
+    else updateBadge();
+  } catch { /* nächstes Mal wieder */ }
 }
 
 function render() {
   if (!state.user) return renderAuth();
 
   const route = currentRoute();
-  const tab = (r, badge) => h('a', { href: `#/${r}`, class: `tab${route === r ? ' active' : ''}` },
-    ROUTES[r].label,
-    badge ? h('span', { class: 'tab-badge', 'aria-label': `${badge} neu` }, badge) : null);
+  const tab = (r, id) => h('a', { href: `#/${r}`, id, class: `tab${route === r ? ' active' : ''}` }, ROUTES[r].label);
 
   const main = h('main', {}, h('p', { class: 'loading' }, 'Lade …'));
 
-  fill($app, 
+  fill($app,
     h('header', { class: 'topbar' },
       h('a', { class: 'brand', href: '#/' }, h('span', { class: 'brand-icon' }, '🎟️'), 'Gutschein-Heftli'),
       h('div', { class: 'whoami' },
         h('span', { class: 'hello' }, 'Hallo, ', h('strong', {}, state.user.displayName), ' 👋'),
-        h('button', { class: 'btn btn-ghost btn-small', onclick: logout }, 'Abmelden'))),
+        h('button', { class: 'btn btn-small', onclick: logout }, 'Abmelden'))),
     h('nav', { class: 'tabs' },
-      tab('', state.newCount),
+      tab('', 'tab-received'),
       tab('gesendet'),
       h('a', { href: '#/neu', class: `btn btn-accent${route === 'neu' ? ' active' : ''}` }, '+ Neuer Gutschein')),
     main,
-    h('footer', { class: 'footer' }, 'Mit ❤️ und einer Prise Unsinn gemacht.'),
+    h('footer', { class: 'footer' }, 'Mit ❤️ gemacht.'),
   );
+  updateBadge();
 
   ROUTES[route].view(main).catch((err) => {
     if (!state.user) return; // Session abgelaufen → Login wird schon gezeigt
@@ -619,7 +653,18 @@ function render() {
   });
 }
 
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  render();
+  if (currentRoute() !== '') checkForNew();
+});
+
+// Neue Gutscheine auch ohne Neuladen bemerken: beim Zurückkehren in den Tab und jede Minute
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkForNew();
+});
+setInterval(() => {
+  if (document.visibilityState === 'visible') checkForNew();
+}, 60 * 1000);
 
 (async function init() {
   try {
