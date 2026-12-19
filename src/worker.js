@@ -355,6 +355,8 @@ async function handleApi(request, env, url) {
   const path = url.pathname;
   const user = await currentUser(request, env);
   const inviteCode = clean(env.INVITE_CODE);
+  // REGISTRATION_OPEN = "false" in wrangler.jsonc → niemand kann sich mehr neu registrieren
+  const registrationOpen = clean(env.REGISTRATION_OPEN).toLowerCase() !== 'false';
 
   // --- Auth ---------------------------------------------------------------
 
@@ -363,6 +365,7 @@ async function handleApi(request, env, url) {
       user,
       newCount: user ? await newCount(env, user.id) : 0,
       inviteRequired: !!inviteCode,
+      registrationOpen,
     });
   }
 
@@ -373,6 +376,7 @@ async function handleApi(request, env, url) {
     const displayName = clean(body.displayName) || username;
     const password = typeof body.password === 'string' ? body.password : '';
 
+    if (!registrationOpen) throw new HttpError(403, 'Die Registrierung ist geschlossen.');
     if (inviteCode && clean(body.inviteCode) !== inviteCode) throw new HttpError(403, 'Der Einladungscode stimmt nicht.');
     if (!/^[a-z0-9._-]{3,30}$/.test(username)) {
       throw new HttpError(400, 'Benutzername: 3–30 Zeichen, nur Buchstaben, Zahlen, Punkt, Binde- oder Unterstrich.');

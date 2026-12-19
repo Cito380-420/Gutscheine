@@ -10,6 +10,7 @@ const state = {
   newCount: 0,
   freshIds: new Set(), // Gutscheine, die in dieser Sitzung als neu angezeigt wurden
   inviteRequired: false,
+  registrationOpen: true,
 };
 
 // --------------------------------------------------------------------------
@@ -737,7 +738,8 @@ function renderAuth() {
           ticket(SAMPLE_A, 'received', { preview: true }),
           ticket(SAMPLE_B, 'received', { preview: true }))),
       h('form', { class: 'card auth-card', onsubmit: onSubmit },
-        h('div', { class: 'seg' }, segLogin, segRegister),
+        // Ist die Registrierung geschlossen, gibt es nur das Login
+        state.registrationOpen ? h('div', { class: 'seg' }, segLogin, segRegister) : null,
         heading,
         field('Benutzername', 'a-user', username),
         nameField,

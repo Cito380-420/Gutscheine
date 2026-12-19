@@ -42,6 +42,7 @@ Im Dashboard unter *Workers & Pages → Worker → Settings → Variables and Se
 |---------------|----------|---------------------------------------------------------------------------|
 | `INVITE_CODE` | Secret   | Wenn gesetzt, braucht man diesen Code zum Registrieren (**empfohlen**)    |
 | `TIMEZONE`    | Variable | Zeitzone für Ablaufdaten, Standard `Europe/Zurich` (in `wrangler.jsonc`)  |
+| `REGISTRATION_OPEN` | Variable | `"false"` = Registrierung geschlossen (in `wrangler.jsonc`). Für ein neues Konto auf `"true"` setzen, pushen, danach wieder schliessen. |
 
 Lokal kann man `INVITE_CODE` in einer Datei `.dev.vars` setzen (`INVITE_CODE=abc`). Diese Datei wird nicht committet.
 

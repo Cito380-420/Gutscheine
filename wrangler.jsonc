@@ -21,7 +21,9 @@
   ],
 
   "vars": {
-    "TIMEZONE": "Europe/Zurich"
+    "TIMEZONE": "Europe/Zurich",
+    // "false" = niemand kann sich neu registrieren. Für ein neues Konto auf "true" setzen.
+    "REGISTRATION_OPEN": "false"
   },
 
   "observability": {
