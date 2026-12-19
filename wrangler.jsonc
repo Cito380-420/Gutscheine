@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Muss gleich heissen wie der Worker im Cloudflare-Dashboard!
+  "name": "gutscheine",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+
+  // Statische Dateien (HTML, CSS, JS, Schrift). /api/* geht immer zuerst an den Worker.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // D1-Datenbank. Ohne database_id legt "wrangler deploy" sie beim ersten Deploy automatisch an.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gutscheine-db"
+    }
+  ],
+
+  "vars": {
+    "TIMEZONE": "Europe/Zurich"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}
