@@ -890,6 +890,62 @@ setInterval(() => {
   if (document.visibilityState === 'visible') checkForNew();
 }, 60 * 1000);
 
+// --------------------------------------------------------------------------
+// Easter Eggs 🥚 (psst …)
+// --------------------------------------------------------------------------
+
+function emojiRain(emojis, count = 40) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (let i = 0; i < count; i++) {
+    const el = h('span', { class: 'rain', 'aria-hidden': 'true' }, emojis[i % emojis.length]);
+    el.style.left = `${Math.random() * 100}vw`;
+    el.style.fontSize = `${1.4 + Math.random() * 1.8}rem`;
+    el.style.animationDuration = `${2.2 + Math.random() * 2.2}s`;
+    el.style.animationDelay = `${Math.random() * 1.4}s`;
+    el.style.setProperty('--r', `${Math.random() * 720 - 360}deg`);
+    el.style.setProperty('--drift', `${Math.random() * 160 - 80}px`);
+    el.addEventListener('animationend', () => el.remove());
+    document.body.append(el);
+  }
+}
+
+function replayAnimation(el, cls) {
+  el.classList.remove(cls);
+  void el.offsetWidth; // Animation neu starten
+  el.classList.add(cls);
+}
+
+// 1) Ticket-Logo 7× schnell antippen → Gutschein-Regen
+let logoTaps = 0;
+let logoTimer = null;
+document.addEventListener('click', (e) => {
+  const icon = e.target.closest('.brand-icon');
+  if (!icon) return;
+  logoTaps++;
+  clearTimeout(logoTimer);
+  logoTimer = setTimeout(() => { logoTaps = 0; }, 1200);
+  if (logoTaps > 1) e.preventDefault(); // nicht bei jedem Tippen die Seite neu aufbauen
+  if (logoTaps < 7) {
+    replayAnimation(icon, 'wiggle');
+    return;
+  }
+  logoTaps = 0;
+  replayAnimation(icon, 'spin');
+  emojiRain(['🎟️', '🎁', '💖', '✨', '🎉', '🧡']);
+  toast('🎉 Geheimer Gutschein-Regen! Du hast eindeutig zu viel Zeit.');
+});
+
+// 2) Irgendwo (nicht in einem Eingabefeld) "kornis" tippen → Kornis-Alarm
+let typed = '';
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select') || e.key.length !== 1) return;
+  typed = (typed + e.key.toLowerCase()).slice(-6);
+  if (typed !== 'kornis') return;
+  typed = '';
+  emojiRain(['🥣', '🌾', '🚨', '🍫'], 34);
+  toast('🚨 Kornis-Alarm! Bitte NICHT mit Haferflocken mischen.');
+});
+
 // Service Worker registrieren, damit sich die Seite als App installieren lässt
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => { /* nicht schlimm, Seite läuft auch ohne */ });
