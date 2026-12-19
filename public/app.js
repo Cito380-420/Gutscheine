@@ -712,7 +712,6 @@ function renderAuth() {
       h('section', { class: 'hero' },
         h('div', { class: 'brand' }, h('span', { class: 'brand-icon' }, '🎟️'), 'Gutschein-Heftli'),
         h('h1', {}, 'Gutscheine, die man ', h('span', { class: 'marker' }, 'wirklich'), ' einlöst.'),
-        h('p', { class: 'lead' }, 'Schluss mit zerknitterten Zetteln in der Schublade. Stell Gutscheine aus, verschenk sie und lös sie ein – mit Stempel und allem.'),
         h('div', { class: 'hero-tickets', 'aria-hidden': 'true' },
           ticket(SAMPLE_A, 'received', { preview: true }),
           ticket(SAMPLE_B, 'received', { preview: true }))),
