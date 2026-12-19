@@ -70,15 +70,24 @@ function fill(el, ...children) {
   el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));
 }
 
+const NO_BACKEND = 'Der Server antwortet nicht richtig. Lokal: mit „npm run dev“ starten (VS Code Live Server reicht nicht). Online: Läuft der Worker?';
+
 async function api(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: 'same-origin',
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new Error(NO_BACKEND);
+  }
   let data = null;
   try { data = await res.json(); } catch { /* keine JSON-Antwort */ }
+  // Keine JSON-Antwort → das ist nicht unser Backend (z. B. Live Server oder statisches Hosting)
+  if (!data) throw new Error(NO_BACKEND);
   if (!res.ok) {
     if (res.status === 401 && state.user) {
       state.user = null;
