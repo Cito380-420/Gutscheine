@@ -229,6 +229,10 @@ function ticket(v, box, { preview = false } = {}) {
       h('div', { class: 'ticket-meta' },
         h('span', {}, received ? 'von ' : 'für ', h('strong', {}, received ? v.from.displayName : v.to.displayName)),
         v.isNew && !done ? h('span', { class: 'badge-new' }, 'Neu!') : null,
+        !received && v.hidden
+          ? h('span', { class: 'badge-hidden', title: `${v.to.displayName} sieht diesen Gutschein erst ab ${fmtDate(v.visibleFrom)}` },
+              '🔒 sichtbar ab ', fmtDate(v.visibleFrom))
+          : null,
       ),
       h('h3', { class: 'ticket-title' }, v.title),
       v.description ? h('p', { class: 'ticket-desc' }, v.description) : null,
@@ -354,6 +358,7 @@ async function viewCreate(main) {
     usesTotal: '1',
     unlimited: false,
     validUntil: '',
+    visibleFrom: '',
   };
   const recipient = () => users.find((u) => String(u.id) === d.toUserId);
 
@@ -373,9 +378,12 @@ async function viewCreate(main) {
       usesLeft: total || null,
       used: 0,
       validUntil: d.validUntil || null,
+      visibleFrom: d.visibleFrom || null,
+      hidden: !!d.visibleFrom && d.visibleFrom > todayStr(),
       status: 'open',
       redemptions: [],
     }, 'sent', { preview: true }));
+    surpriseHint.textContent = `Bis zu diesem Tag sieht ${recipient()?.displayName ?? 'die beschenkte Person'} den Gutschein nicht. Ideal für Geburtstage. 🎂`;
   }
   const bind = (key) => (e) => { d[key] = e.target.value; refresh(); };
 
@@ -413,6 +421,16 @@ async function viewCreate(main) {
   const uses = h('input', { id: 'f-uses', type: 'number', min: '1', max: '99', value: '1', inputmode: 'numeric', oninput: bind('usesTotal') });
   const unlimited = h('input', { type: 'checkbox', onchange: (e) => { d.unlimited = e.target.checked; uses.disabled = d.unlimited; refresh(); } });
   const until = h('input', { id: 'f-until', type: 'date', min: todayStr(), oninput: bind('validUntil') });
+  const surpriseHint = h('span', { class: 'hint' });
+  const visibleFrom = h('input', {
+    id: 'f-visible', type: 'date', min: todayStr(),
+    oninput: (e) => {
+      d.visibleFrom = e.target.value;
+      // Ablaufen kann er frühestens an dem Tag, an dem er sichtbar wird
+      until.min = d.visibleFrom && d.visibleFrom > todayStr() ? d.visibleFrom : todayStr();
+      refresh();
+    },
+  });
 
   let lastIdea = -1;
   function randomIdea() {
@@ -443,8 +461,12 @@ async function viewCreate(main) {
         color: d.color,
         usesTotal: d.unlimited ? 0 : parseInt(d.usesTotal, 10),
         validUntil: d.validUntil || null,
+        visibleFrom: d.visibleFrom || null,
       });
-      toast(`Gutschein an ${recipient().displayName} verschickt! 🎉`);
+      const name = recipient().displayName;
+      toast(d.visibleFrom && d.visibleFrom > todayStr()
+        ? `Psst … ${name} sieht den Gutschein ab ${fmtDate(d.visibleFrom)}. 🤫`
+        : `Gutschein an ${name} verschickt! 🎉`);
       location.hash = '#/gesendet';
     } catch (err) {
       error.textContent = err.message;
@@ -466,6 +488,7 @@ async function viewCreate(main) {
       field('Wie oft einlösbar?', 'f-uses',
         h('div', { class: 'row' }, uses, h('label', { class: 'check' }, unlimited, 'unbegrenzt'))),
       field(['Gültig bis ', h('span', { class: 'optional' }, '(optional)')], 'f-until', until)),
+    field(['🤫 Überraschung: sichtbar ab ', h('span', { class: 'optional' }, '(optional)')], 'f-visible', visibleFrom, surpriseHint),
     error,
     submit,
   );

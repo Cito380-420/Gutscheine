@@ -314,6 +314,17 @@ a { color: inherit; }
 }
 .ticket-meta strong { color: var(--ink); }
 
+.badge-hidden {
+  padding: 1px 9px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--lilac);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .badge-new {
   padding: 1px 9px;
   font-size: 0.7rem;

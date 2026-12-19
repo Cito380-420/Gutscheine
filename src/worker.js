@@ -43,6 +43,7 @@ const SCHEMA = [
     color        TEXT NOT NULL DEFAULT 'peach',
     uses_total   INTEGER NOT NULL DEFAULT 1,
     valid_until  TEXT,
+    visible_from TEXT,
     seen_at      TEXT,
     created_at   TEXT NOT NULL
   )`,
@@ -62,16 +63,34 @@ const SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)',
 ];
 
+// Spalten, die nach der ersten Version dazugekommen sind (für bestehende Datenbanken)
+const ADDED_COLUMNS = [
+  { table: 'vouchers', column: 'visible_from', type: 'TEXT' }, // YYYY-MM-DD: erst ab dann für Empfänger sichtbar
+];
+
+async function migrate(db) {
+  await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
+  for (const { table, column, type } of ADDED_COLUMNS) {
+    const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!results.some((c) => c.name === column)) {
+      await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+    }
+  }
+}
+
 let schemaReady = null;
 function ensureSchema(db) {
   if (!schemaReady) {
-    schemaReady = db.batch(SCHEMA.map((sql) => db.prepare(sql))).catch((err) => {
+    schemaReady = migrate(db).catch((err) => {
       schemaReady = null; // beim nächsten Request nochmal versuchen
       throw err;
     });
   }
   return schemaReady;
 }
+
+/** SQL-Bedingung: Gutschein ist für die beschenkte Person schon sichtbar (Parameter: heutiges Datum) */
+const VISIBLE = '(v.visible_from IS NULL OR v.visible_from <= ?)';
 
 const VOUCHER_SELECT = `
   SELECT v.*, fu.display_name AS from_name, tu.display_name AS to_name,
@@ -106,6 +125,7 @@ function json(data, status = 200, extraHeaders = {}) {
 }
 
 const nowIso = () => new Date().toISOString();
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const clean = (v) => (typeof v === 'string' ? v.trim() : '');
 
 /** Heutiges Datum in der eingestellten Zeitzone als YYYY-MM-DD */
@@ -223,6 +243,8 @@ function serializeVoucher(v, env, redemptions = [], { isNew = false } = {}) {
     usesLeft,
     used: v.used,
     validUntil: v.valid_until,
+    visibleFrom: v.visible_from,
+    hidden: !!v.visible_from && v.visible_from > today(env), // nur für die schenkende Person relevant
     status,
     isNew,
     createdAt: v.created_at,
@@ -248,7 +270,8 @@ async function currentUser(request, env) {
 }
 
 async function newCount(env, userId) {
-  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM vouchers WHERE to_user_id = ? AND seen_at IS NULL').bind(userId).first();
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM vouchers v WHERE v.to_user_id = ? AND v.seen_at IS NULL AND ${VISIBLE}`)
+    .bind(userId, today(env)).first();
   return row.n;
 }
 
@@ -343,13 +366,18 @@ async function handleApi(request, env, url) {
 
   if (path === '/api/vouchers' && method === 'GET') {
     const sent = url.searchParams.get('box') === 'sent';
-    const col = sent ? 'from_user_id' : 'to_user_id';
+    const day = today(env);
+    // Verschenkte: alle. Erhaltene: nur die, deren "Sichtbar ab"-Datum erreicht ist.
+    const where = sent ? 'v.from_user_id = ?' : `v.to_user_id = ? AND ${VISIBLE}`;
+    const params = sent ? [user.id] : [user.id, day];
+    // Erhaltene nach dem Tag sortieren, an dem sie aufgetaucht sind (Überraschungen also oben)
+    const order = sent ? 'v.created_at DESC' : 'COALESCE(v.visible_from, v.created_at) DESC, v.id DESC';
     const [vouchers, redemptions] = await env.DB.batch([
-      env.DB.prepare(`${VOUCHER_SELECT} WHERE v.${col} = ? ORDER BY v.created_at DESC`).bind(user.id),
+      env.DB.prepare(`${VOUCHER_SELECT} WHERE ${where} ORDER BY ${order}`).bind(...params),
       env.DB.prepare(`
         SELECT r.voucher_id, r.redeemed_at FROM redemptions r
         JOIN vouchers v ON v.id = r.voucher_id
-        WHERE v.${col} = ? ORDER BY r.redeemed_at DESC`).bind(user.id),
+        WHERE ${where} ORDER BY r.redeemed_at DESC`).bind(...params),
     ]);
 
     const byVoucher = new Map();
@@ -361,7 +389,9 @@ async function handleApi(request, env, url) {
       serializeVoucher(v, env, byVoucher.get(v.id) || [], { isNew: !sent && !v.seen_at }));
 
     if (!sent) {
-      await env.DB.prepare('UPDATE vouchers SET seen_at = ? WHERE to_user_id = ? AND seen_at IS NULL').bind(nowIso(), user.id).run();
+      // Nur sichtbare als gesehen markieren – Überraschungen bleiben "neu", bis sie auftauchen
+      await env.DB.prepare(`UPDATE vouchers AS v SET seen_at = ? WHERE v.to_user_id = ? AND v.seen_at IS NULL AND ${VISIBLE}`)
+        .bind(nowIso(), user.id, day).run();
     }
     return json({ vouchers: list });
   }
@@ -376,6 +406,7 @@ async function handleApi(request, env, url) {
     const color = COLORS.includes(b.color) ? b.color : 'peach';
     const usesTotal = Number(b.usesTotal ?? 1);
     const validUntil = clean(b.validUntil) || null;
+    const visibleFrom = clean(b.visibleFrom) || null;
 
     const recipient = Number.isInteger(toUserId)
       ? await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(toUserId).first()
@@ -391,18 +422,23 @@ async function handleApi(request, env, url) {
       throw new HttpError(400, 'Anzahl Einlösungen: 1 bis 99 (oder unbegrenzt).');
     }
     if (validUntil) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil) || Number.isNaN(Date.parse(validUntil))) {
-        throw new HttpError(400, 'Das Ablaufdatum ist ungültig.');
-      }
+      if (!isDate(validUntil)) throw new HttpError(400, 'Das Ablaufdatum ist ungültig.');
       if (validUntil < today(env)) {
         throw new HttpError(400, 'Das Ablaufdatum liegt in der Vergangenheit. Das wäre schon etwas gemein. 😅');
       }
     }
+    if (visibleFrom) {
+      if (!isDate(visibleFrom)) throw new HttpError(400, 'Das Datum bei „Sichtbar ab“ ist ungültig.');
+      if (visibleFrom < today(env)) throw new HttpError(400, '„Sichtbar ab“ liegt in der Vergangenheit.');
+      if (validUntil && validUntil < visibleFrom) {
+        throw new HttpError(400, 'Der Gutschein würde ablaufen, bevor er sichtbar wird. Das wäre fies. 😄');
+      }
+    }
 
     const res = await env.DB.prepare(`
-      INSERT INTO vouchers (from_user_id, to_user_id, title, description, fine_print, emoji, color, uses_total, valid_until, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(user.id, toUserId, title, description, finePrint, emoji, color, usesTotal, validUntil, nowIso()).run();
+      INSERT INTO vouchers (from_user_id, to_user_id, title, description, fine_print, emoji, color, uses_total, valid_until, visible_from, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(user.id, toUserId, title, description, finePrint, emoji, color, usesTotal, validUntil, visibleFrom, nowIso()).run();
     const v = await loadVoucher(env, res.meta.last_row_id);
     return json({ voucher: serializeVoucher(v.row, env, v.redemptions) }, 201);
   }
@@ -411,7 +447,9 @@ async function handleApi(request, env, url) {
   if (redeemMatch && method === 'POST') {
     const id = Number(redeemMatch[1]);
     const v = await loadVoucher(env, id);
-    if (!v || v.row.to_user_id !== user.id) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
+    // Noch versteckte Überraschungen gibt es für die beschenkte Person "noch nicht"
+    const hidden = v && v.row.visible_from && v.row.visible_from > today(env);
+    if (!v || v.row.to_user_id !== user.id || hidden) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
     if (v.row.valid_until && v.row.valid_until < today(env)) throw new HttpError(400, 'Dieser Gutschein ist leider abgelaufen. 😢');
 
     // In einem einzigen Statement prüfen und einfügen, damit Doppelklicks nicht zu viel einlösen
