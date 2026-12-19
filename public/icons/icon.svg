@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Hintergrund füllt die ganze Fläche (nötig für "maskable" Icons auf Android) -->
+  <rect width="512" height="512" fill="#fff0a3"/>
+  <defs>
+    <!-- Löcher nur innerhalb des Tickets (inkl. Rand) sichtbar -->
+    <clipPath id="ticket">
+      <rect x="89" y="149" width="334" height="214" rx="34"/>
+    </clipPath>
+  </defs>
+  <g transform="rotate(-10 256 256)">
+    <!-- Schatten -->
+    <rect x="110" y="170" width="320" height="200" rx="28" fill="#2a2630"/>
+    <!-- Ticket -->
+    <rect x="96" y="156" width="320" height="200" rx="28" fill="#ff7a59" stroke="#2a2630" stroke-width="14"/>
+    <!-- Perforation -->
+    <line x1="196" y1="186" x2="196" y2="328" stroke="#2a2630" stroke-width="9" stroke-linecap="round" stroke-dasharray="14 16"/>
+    <g clip-path="url(#ticket)">
+      <circle cx="196" cy="156" r="22" fill="#fff0a3" stroke="#2a2630" stroke-width="14"/>
+      <circle cx="196" cy="356" r="22" fill="#fff0a3" stroke="#2a2630" stroke-width="14"/>
+    </g>
+    <!-- Herz auf dem Abriss -->
+    <path d="M146 284 C 118 264, 116 236, 134 230 C 142 227, 146 232, 146 238 C 146 232, 150 227, 158 230 C 176 236, 174 264, 146 284 Z"
+          fill="#fffdf8" stroke="#2a2630" stroke-width="8" stroke-linejoin="round"/>
+    <!-- "Text"-Zeilen -->
+    <rect x="232" y="214" width="146" height="22" rx="11" fill="#fffdf8"/>
+    <rect x="232" y="252" width="104" height="22" rx="11" fill="#fffdf8"/>
+    <rect x="232" y="290" width="124" height="22" rx="11" fill="#fffdf8" opacity="0.6"/>
+  </g>
+</svg>

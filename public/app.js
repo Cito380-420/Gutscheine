@@ -888,6 +888,11 @@ setInterval(() => {
   if (document.visibilityState === 'visible') checkForNew();
 }, 60 * 1000);
 
+// Service Worker registrieren, damit sich die Seite als App installieren lässt
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* nicht schlimm, Seite läuft auch ohne */ });
+}
+
 (async function init() {
   try {
     const me = await api('GET', '/api/me');
