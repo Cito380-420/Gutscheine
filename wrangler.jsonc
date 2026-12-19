@@ -5,6 +5,11 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
 
+  // Eigene Adresse (im Dashboard angelegt; hier eingetragen, damit ein Deploy sie nie entfernt)
+  "routes": [
+    { "pattern": "gutscheine.leonwaser.ch", "custom_domain": true }
+  ],
+
   // Statische Dateien (HTML, CSS, JS, Schrift). /api/* geht immer zuerst an den Worker.
   "assets": {
     "directory": "./public",

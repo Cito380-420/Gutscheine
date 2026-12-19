@@ -28,6 +28,8 @@ Die echten Daten online sind davon nicht betroffen.
 
 ## Online (Cloudflare)
 
+Adresse: **https://gutscheine.leonwaser.ch**
+
 Der Worker ist mit dem GitHub-Repo verbunden: Jeder Push auf `main` wird automatisch deployt.
 
 - Der `name` in `wrangler.jsonc` muss gleich heissen wie der Worker im Cloudflare-Dashboard.
