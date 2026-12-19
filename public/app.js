@@ -201,17 +201,25 @@ function ticket(v, box, { preview = false } = {}) {
   const received = box === 'received';
   const done = v.status !== 'open';
 
-  let action = null;
+  const actions = [];
   if (!preview && received && v.status === 'open') {
-    action = h('button', { class: 'btn btn-accent btn-small', onclick: (e) => redeem(v, e.currentTarget) }, 'Einlösen');
-  } else if (!preview && !received && v.used === 0) {
-    action = h('button', { class: 'btn btn-outline btn-small', onclick: () => withdraw(v) }, 'Zurückziehen');
+    actions.push(h('button', { class: 'btn btn-accent btn-small', onclick: (e) => redeem(v, e.currentTarget) }, 'Einlösen'));
+  }
+  if (!preview && !received) {
+    if (v.status === 'open' && !v.hidden) {
+      actions.push(h('button', { class: 'btn btn-outline btn-small', title: 'Ist schon passiert? Dann hier abhaken.', onclick: (e) => markRedeemed(v, e.currentTarget) }, '✓ Eingelöst'));
+    }
+    actions.push(h('a', { class: 'btn btn-outline btn-small', href: `#/bearbeiten/${v.id}` }, 'Bearbeiten'));
+    if (v.used === 0) {
+      actions.push(h('button', { class: 'btn btn-outline btn-small', onclick: () => withdraw(v) }, 'Zurückziehen'));
+    }
   }
 
+  const markedBy = received ? ` · markiert von ${v.from.displayName}` : ' · von dir markiert';
   const shown = v.redemptions.slice(0, 3);
   const history = shown.length
     ? h('ul', { class: 'ticket-history' },
-        shown.map((r) => h('li', {}, `eingelöst am ${fmtDateTime(r)}`)),
+        shown.map((r) => h('li', {}, `eingelöst am ${fmtDateTime(r.at)}`, r.byIssuer ? markedBy : '')),
         v.redemptions.length > 3 ? h('li', {}, `… und ${v.redemptions.length - 3} weitere Male`) : null)
     : null;
 
@@ -239,7 +247,7 @@ function ticket(v, box, { preview = false } = {}) {
       v.finePrint ? h('p', { class: 'ticket-fine' }, '* ', v.finePrint) : null,
       h('div', { class: 'ticket-foot' },
         h('div', { class: 'ticket-facts' }, usesInfo(v), validity),
-        action,
+        actions.length ? h('div', { class: 'ticket-actions' }, actions) : null,
       ),
       history,
     ),
@@ -260,7 +268,26 @@ async function redeem(v, button) {
     await api('POST', `/api/vouchers/${v.id}/redeem`);
     const rect = button.getBoundingClientRect();
     confetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    toast(`Eingelöst! 🎉 ${v.from.displayName} sieht das jetzt auch.`);
+    toast(`Eingelöst! 🎉 ${v.from.displayName} bekommt eine Nachricht.`);
+    render();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function markRedeemed(v, button) {
+  const ok = await confirmDialog({
+    title: 'Als eingelöst markieren?',
+    text: `Ist „${v.title}“ schon passiert? Dann wird er als eingelöst abgehakt und ${v.to.displayName} bekommt eine Nachricht.`,
+    confirm: 'Ja, ist eingelöst',
+    cancel: 'Abbrechen',
+  });
+  if (!ok) return;
+  try {
+    await api('POST', `/api/vouchers/${v.id}/redeem`);
+    const rect = button.getBoundingClientRect();
+    confetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    toast(`Abgehakt! ${v.to.displayName} sieht das beim nächsten Öffnen.`);
     render();
   } catch (err) {
     toast(err.message, 'error');
@@ -336,10 +363,14 @@ async function viewSent(main) {
   );
 }
 
-async function viewCreate(main) {
-  const { users } = await api('GET', '/api/users');
+async function viewCreate(main, editId = null) {
+  const [{ users }, existing] = await Promise.all([
+    api('GET', '/api/users'),
+    editId ? api('GET', `/api/vouchers/${editId}`).then((r) => r.voucher) : null,
+  ]);
+  const editing = !!existing;
 
-  if (!users.length) {
+  if (!users.length && !editing) {
     fill(main, 
       sectionHead('Neuer Gutschein'),
       emptyState('🫥', 'Noch niemand zum Beschenken da.',
@@ -348,24 +379,42 @@ async function viewCreate(main) {
     return;
   }
 
-  const d = {
-    toUserId: String(users[0].id),
-    title: '',
-    description: '',
-    finePrint: '',
-    emoji: '🎁',
-    color: 'peach',
-    usesTotal: '1',
-    unlimited: false,
-    validUntil: '',
-    visibleFrom: '',
-  };
-  const recipient = () => users.find((u) => String(u.id) === d.toUserId);
+  const d = editing
+    ? {
+        toUserId: String(existing.to.id),
+        title: existing.title,
+        description: existing.description,
+        finePrint: existing.finePrint,
+        emoji: existing.emoji,
+        color: existing.color,
+        usesTotal: String(existing.usesTotal || 1),
+        unlimited: existing.usesTotal === 0,
+        validUntil: existing.validUntil || '',
+        visibleFrom: existing.visibleFrom || '',
+      }
+    : {
+        toUserId: String(users[0].id),
+        title: '',
+        description: '',
+        finePrint: '',
+        emoji: '🎁',
+        color: 'peach',
+        usesTotal: '1',
+        unlimited: false,
+        validUntil: '',
+        visibleFrom: '',
+      };
+  const recipient = () => (editing ? existing.to : users.find((u) => String(u.id) === d.toUserId));
+  // Schon gesehen oder eingelöst → nachträglich verstecken geht nicht mehr
+  const surpriseLocked = editing && !existing.hidden && (existing.seen || existing.used > 0);
+  // Beim Bearbeiten darf ein unverändertes Datum in der Vergangenheit liegen
+  const minDate = (val) => (val && val < todayStr() ? val : todayStr());
 
   // Live-Vorschau
   const preview = h('div');
   function refresh() {
     const total = d.unlimited ? 0 : Math.min(99, Math.max(1, parseInt(d.usesTotal, 10) || 1));
+    const used = editing ? existing.used : 0;
     preview.replaceChildren(ticket({
       from: { displayName: state.user.displayName },
       to: { displayName: recipient()?.displayName ?? '…' },
@@ -375,26 +424,30 @@ async function viewCreate(main) {
       emoji: d.emoji,
       color: d.color,
       usesTotal: total,
-      usesLeft: total || null,
-      used: 0,
+      usesLeft: total ? Math.max(0, total - used) : null,
+      used,
       validUntil: d.validUntil || null,
       visibleFrom: d.visibleFrom || null,
       hidden: !!d.visibleFrom && d.visibleFrom > todayStr(),
-      status: 'open',
+      status: total && used >= total ? 'redeemed' : 'open',
       redemptions: [],
     }, 'sent', { preview: true }));
-    surpriseHint.textContent = `Bis zu diesem Tag sieht ${recipient()?.displayName ?? 'die beschenkte Person'} den Gutschein nicht. Ideal für Geburtstage. 🎂`;
+    surpriseHint.textContent = surpriseLocked
+      ? `${recipient().displayName} hat den Gutschein schon gesehen, verstecken geht nicht mehr.`
+      : `Bis zu diesem Tag sieht ${recipient()?.displayName ?? 'die beschenkte Person'} den Gutschein nicht. Ideal für Geburtstage. 🎂`;
   }
   const bind = (key) => (e) => { d[key] = e.target.value; refresh(); };
 
   // Felder
-  const to = h('select', { id: 'f-to', onchange: bind('toUserId') },
-    users.map((u) => h('option', { value: String(u.id) }, `${u.displayName} (@${u.username})`)));
+  const to = h('select', { id: 'f-to', onchange: bind('toUserId'), disabled: editing },
+    editing
+      ? h('option', { value: d.toUserId }, existing.to.displayName)
+      : users.map((u) => h('option', { value: String(u.id) }, `${u.displayName} (@${u.username})`)));
   to.value = d.toUserId;
 
-  const title = h('input', { id: 'f-title', maxlength: '80', required: true, autocomplete: 'off', placeholder: 'z. B. Einmal Rückenkratzen deluxe', oninput: bind('title') });
-  const desc = h('textarea', { id: 'f-desc', maxlength: '600', rows: '4', placeholder: 'Was genau bekommt man? Details, Bedingungen, Drama …', oninput: bind('description') });
-  const fine = h('input', { id: 'f-fine', maxlength: '200', autocomplete: 'off', placeholder: 'z. B. Nicht gültig an Montagen.', oninput: bind('finePrint') });
+  const title = h('input', { id: 'f-title', maxlength: '80', required: true, autocomplete: 'off', placeholder: 'z. B. Einmal Rückenkratzen deluxe', value: d.title, oninput: bind('title') });
+  const desc = h('textarea', { id: 'f-desc', maxlength: '600', rows: '4', placeholder: 'Was genau bekommt man? Details, Bedingungen, Drama …', value: d.description, oninput: bind('description') });
+  const fine = h('input', { id: 'f-fine', maxlength: '200', autocomplete: 'off', placeholder: 'z. B. Nicht gültig an Montagen.', value: d.finePrint, oninput: bind('finePrint') });
 
   const emojiCustom = h('input', {
     class: 'emoji-custom', maxlength: '8', placeholder: 'eigenes', 'aria-label': 'Eigenes Emoji',
@@ -418,12 +471,14 @@ async function viewCreate(main) {
     refresh();
   }
 
-  const uses = h('input', { id: 'f-uses', type: 'number', min: '1', max: '99', value: '1', inputmode: 'numeric', oninput: bind('usesTotal') });
-  const unlimited = h('input', { type: 'checkbox', onchange: (e) => { d.unlimited = e.target.checked; uses.disabled = d.unlimited; refresh(); } });
-  const until = h('input', { id: 'f-until', type: 'date', min: todayStr(), oninput: bind('validUntil') });
+  // Beim Bearbeiten nicht weniger Einlösungen erlauben als schon passiert sind
+  const minUses = String(Math.max(1, editing ? existing.used : 1));
+  const uses = h('input', { id: 'f-uses', type: 'number', min: minUses, max: '99', value: d.usesTotal, inputmode: 'numeric', disabled: d.unlimited, oninput: bind('usesTotal') });
+  const unlimited = h('input', { type: 'checkbox', checked: d.unlimited, onchange: (e) => { d.unlimited = e.target.checked; uses.disabled = d.unlimited; refresh(); } });
+  const until = h('input', { id: 'f-until', type: 'date', min: minDate(d.validUntil), value: d.validUntil, oninput: bind('validUntil') });
   const surpriseHint = h('span', { class: 'hint' });
   const visibleFrom = h('input', {
-    id: 'f-visible', type: 'date', min: todayStr(),
+    id: 'f-visible', type: 'date', min: minDate(d.visibleFrom), value: d.visibleFrom, disabled: surpriseLocked,
     oninput: (e) => {
       d.visibleFrom = e.target.value;
       // Ablaufen kann er frühestens an dem Tag, an dem er sichtbar wird
@@ -445,14 +500,14 @@ async function viewCreate(main) {
   }
 
   const error = h('p', { class: 'form-error', role: 'alert' });
-  const submit = h('button', { type: 'submit', class: 'btn btn-accent btn-big' }, 'Gutschein verschenken 🎁');
+  const submit = h('button', { type: 'submit', class: 'btn btn-accent btn-big' }, editing ? 'Änderungen speichern' : 'Gutschein verschenken 🎁');
 
   async function onSubmit(e) {
     e.preventDefault();
     error.textContent = '';
     submit.disabled = true;
     try {
-      await api('POST', '/api/vouchers', {
+      await api(editing ? 'PUT' : 'POST', editing ? `/api/vouchers/${existing.id}` : '/api/vouchers', {
         toUserId: Number(d.toUserId),
         title: d.title,
         description: d.description,
@@ -464,7 +519,8 @@ async function viewCreate(main) {
         visibleFrom: d.visibleFrom || null,
       });
       const name = recipient().displayName;
-      toast(d.visibleFrom && d.visibleFrom > todayStr()
+      if (editing) toast('Gespeichert. ✨');
+      else toast(d.visibleFrom && d.visibleFrom > todayStr()
         ? `Psst … ${name} sieht den Gutschein ab ${fmtDate(d.visibleFrom)}. 🤫`
         : `Gutschein an ${name} verschickt! 🎉`);
       location.hash = '#/gesendet';
@@ -490,14 +546,19 @@ async function viewCreate(main) {
       field(['Gültig bis ', h('span', { class: 'optional' }, '(optional)')], 'f-until', until)),
     field(['🤫 Überraschung: sichtbar ab ', h('span', { class: 'optional' }, '(optional)')], 'f-visible', visibleFrom, surpriseHint),
     error,
-    submit,
+    h('div', { class: 'form-actions' },
+      submit,
+      editing ? h('a', { class: 'btn btn-ghost', href: '#/gesendet' }, 'Abbrechen') : null),
   );
 
-  setEmoji(d.emoji);
+  if (EMOJIS.includes(d.emoji)) setEmoji(d.emoji);
+  else { emojiCustom.value = d.emoji; setEmoji(d.emoji, true); }
   setColor(d.color);
 
-  fill(main, 
-    sectionHead('Neuer Gutschein', 'Je unnötiger, desto besser.'),
+  fill(main,
+    editing
+      ? sectionHead('Gutschein bearbeiten', `Für ${existing.to.displayName}${existing.used ? ` · schon ${existing.used}-mal eingelöst` : ''}`)
+      : sectionHead('Neuer Gutschein', 'Je unnötiger, desto besser.'),
     h('div', { class: 'create-layout' },
       form,
       h('aside', { class: 'preview-col' },
@@ -637,6 +698,7 @@ function renderAuth() {
       state.user = data.user;
       state.newCount = data.newCount || 0;
       render();
+      checkNotifications();
     } catch (err) {
       error.textContent = err.message;
       submit.disabled = false;
@@ -676,12 +738,15 @@ const ROUTES = {
   gesendet: { view: viewSent, label: 'Von mir' },
   neu: { view: viewCreate },
   einstellungen: { view: viewSettings },
+  bearbeiten: { view: (main) => viewCreate(main, Number(routeParam()) || null) },
 };
 
+const routeParts = () => location.hash.replace(/^#\/?/, '').split('/');
 const currentRoute = () => {
-  const r = location.hash.replace(/^#\/?/, '');
+  const r = routeParts()[0];
   return r in ROUTES ? r : '';
 };
+const routeParam = () => routeParts()[1];
 
 async function logout() {
   try { await api('POST', '/api/logout'); } catch { /* egal */ }
@@ -702,9 +767,51 @@ function updateBadge() {
   }
 }
 
+/**
+ * Popup "X hat Y eingelöst" – für alles, was die andere Person seit dem letzten
+ * Besuch eingelöst bzw. als eingelöst markiert hat.
+ */
+let notifying = false;
+async function checkNotifications() {
+  if (!state.user || notifying || document.querySelector('dialog[open]')) return;
+  notifying = true;
+  try {
+    const { notifications: list } = await api('GET', '/api/notifications');
+    if (!list.length || document.querySelector('dialog[open]')) return;
+
+    const items = list.map((n) => h('li', { class: 'notif' },
+      h('span', { class: 'notif-emoji' }, n.emoji),
+      h('div', {},
+        h('div', {}, h('strong', {}, n.byName),
+          n.byIssuer ? ' hat „' : ' hat „', h('strong', {}, n.title),
+          n.byIssuer ? '“ als eingelöst markiert.' : '“ eingelöst.'),
+        h('div', { class: 'hint' }, fmtDateTime(n.at), n.byIssuer ? '' : ' · Zeit zu liefern! 😄'))));
+
+    const dlg = h('dialog', { class: 'dialog' },
+      h('form', { method: 'dialog' },
+        h('h2', {}, list.length === 1 ? '🎉 Eingelöst!' : `🎉 ${list.length}× eingelöst!`),
+        h('ul', { class: 'notif-list' }, items),
+        h('div', { class: 'dialog-actions' },
+          h('button', { value: 'ok', class: 'btn btn-accent', autofocus: true }, 'Alles klar 👍'))));
+    const closed = new Promise((resolve) => dlg.addEventListener('close', resolve, { once: true }));
+    document.body.append(dlg);
+    dlg.showModal();
+    confetti(window.innerWidth / 2, window.innerHeight / 3);
+    await closed;
+    dlg.remove();
+
+    await api('POST', '/api/notifications/ack', { ids: list.map((n) => n.id) });
+    // Aktuelle Ansicht auffrischen, damit die Einlösung sichtbar ist
+    if (['', 'gesendet'].includes(currentRoute())) render();
+  } catch { /* nächstes Mal wieder */ } finally {
+    notifying = false;
+  }
+}
+
 /** Beim Server nachfragen, ob inzwischen neue Gutscheine angekommen sind */
 async function checkForNew() {
   if (!state.user) return;
+  checkNotifications();
   try {
     const me = await api('GET', '/api/me');
     if (!me.user) return;
@@ -720,7 +827,8 @@ function render() {
   if (!state.user) return renderAuth();
 
   const route = currentRoute();
-  const tab = (r, id) => h('a', { href: `#/${r}`, id, class: `tab${route === r ? ' active' : ''}` }, ROUTES[r].label);
+  const isActive = (r) => route === r || (r === 'gesendet' && route === 'bearbeiten');
+  const tab = (r, id) => h('a', { href: `#/${r}`, id, class: `tab${isActive(r) ? ' active' : ''}` }, ROUTES[r].label);
 
   const main = h('main', {}, h('p', { class: 'loading' }, 'Lade …'));
 
@@ -768,4 +876,5 @@ setInterval(() => {
     /* Server nicht erreichbar → Login-Ansicht */
   }
   render();
+  checkNotifications();
 })();

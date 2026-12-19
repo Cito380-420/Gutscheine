@@ -49,8 +49,10 @@ const SCHEMA = [
   )`,
   `CREATE TABLE IF NOT EXISTS redemptions (
     id          INTEGER PRIMARY KEY,
-    voucher_id  INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
-    redeemed_at TEXT NOT NULL
+    voucher_id      INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+    redeemed_at     TEXT NOT NULL,
+    by_user_id      INTEGER,  -- wer eingelöst hat (NULL bei alten Einträgen = beschenkte Person)
+    acknowledged_at TEXT      -- wann die andere Person das Popup weggeklickt hat
   )`,
   `CREATE TABLE IF NOT EXISTS login_attempts (
     ip       TEXT PRIMARY KEY,
@@ -66,14 +68,23 @@ const SCHEMA = [
 // Spalten, die nach der ersten Version dazugekommen sind (für bestehende Datenbanken)
 const ADDED_COLUMNS = [
   { table: 'vouchers', column: 'visible_from', type: 'TEXT' }, // YYYY-MM-DD: erst ab dann für Empfänger sichtbar
+  { table: 'redemptions', column: 'by_user_id', type: 'INTEGER' },
+  {
+    table: 'redemptions',
+    column: 'acknowledged_at',
+    type: 'TEXT',
+    // Alte Einlösungen gelten als schon gesehen, sonst gäbe es beim ersten Öffnen ein Popup für alles
+    backfill: 'UPDATE redemptions SET acknowledged_at = redeemed_at WHERE acknowledged_at IS NULL',
+  },
 ];
 
 async function migrate(db) {
   await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
-  for (const { table, column, type } of ADDED_COLUMNS) {
+  for (const { table, column, type, backfill } of ADDED_COLUMNS) {
     const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
     if (!results.some((c) => c.name === column)) {
       await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+      if (backfill) await db.prepare(backfill).run();
     }
   }
 }
@@ -245,18 +256,21 @@ function serializeVoucher(v, env, redemptions = [], { isNew = false } = {}) {
     validUntil: v.valid_until,
     visibleFrom: v.visible_from,
     hidden: !!v.visible_from && v.visible_from > today(env), // nur für die schenkende Person relevant
+    seen: !!v.seen_at,
     status,
     isNew,
     createdAt: v.created_at,
-    redemptions,
+    // byIssuer: von der schenkenden Person als eingelöst markiert
+    redemptions: redemptions.map((r) => ({ at: r.redeemed_at, byIssuer: r.by_user_id === v.from_user_id })),
   };
 }
 
 async function loadVoucher(env, id) {
   const v = await env.DB.prepare(`${VOUCHER_SELECT} WHERE v.id = ?`).bind(id).first();
   if (!v) return null;
-  const { results } = await env.DB.prepare('SELECT redeemed_at FROM redemptions WHERE voucher_id = ? ORDER BY redeemed_at DESC').bind(id).all();
-  return { row: v, redemptions: results.map((r) => r.redeemed_at) };
+  const { results } = await env.DB.prepare('SELECT redeemed_at, by_user_id FROM redemptions WHERE voucher_id = ? ORDER BY redeemed_at DESC')
+    .bind(id).all();
+  return { row: v, redemptions: results };
 }
 
 async function currentUser(request, env) {
@@ -273,6 +287,57 @@ async function newCount(env, userId) {
   const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM vouchers v WHERE v.to_user_id = ? AND v.seen_at IS NULL AND ${VISIBLE}`)
     .bind(userId, today(env)).first();
   return row.n;
+}
+
+/**
+ * Prüft die Felder eines Gutscheins. Beim Bearbeiten (existing = bisherige Zeile) gelten
+ * ein paar Zusatzregeln, z. B. darf man nicht weniger Einlösungen erlauben als schon passiert sind.
+ */
+function readVoucherFields(b, env, existing = null) {
+  const title = clean(b.title);
+  const description = clean(b.description);
+  const finePrint = clean(b.finePrint);
+  const emoji = clean(b.emoji) || '🎁';
+  const color = COLORS.includes(b.color) ? b.color : 'peach';
+  const usesTotal = Number(b.usesTotal ?? 1);
+  const validUntil = clean(b.validUntil) || null;
+  const visibleFrom = clean(b.visibleFrom) || null;
+  const day = today(env);
+
+  if (!title) throw new HttpError(400, 'Der Gutschein braucht einen Titel.');
+  if (title.length > 80) throw new HttpError(400, 'Der Titel darf höchstens 80 Zeichen lang sein.');
+  if (description.length > 600) throw new HttpError(400, 'Die Beschreibung darf höchstens 600 Zeichen lang sein.');
+  if (finePrint.length > 200) throw new HttpError(400, 'Das Kleingedruckte darf höchstens 200 Zeichen lang sein.');
+  if (emoji.length > 16) throw new HttpError(400, 'Bitte nur ein Emoji (oder zwei) verwenden.');
+  if (!Number.isInteger(usesTotal) || usesTotal < 0 || usesTotal > 99) {
+    throw new HttpError(400, 'Anzahl Einlösungen: 1 bis 99 (oder unbegrenzt).');
+  }
+  if (existing && usesTotal !== 0 && usesTotal < existing.used) {
+    throw new HttpError(400, `Der Gutschein wurde schon ${existing.used}-mal eingelöst. Weniger geht nicht mehr.`);
+  }
+
+  // Ein unverändertes Datum darf beim Bearbeiten auch in der Vergangenheit liegen
+  const changed = (newVal, oldKey) => !existing || newVal !== existing[oldKey];
+
+  if (validUntil) {
+    if (!isDate(validUntil)) throw new HttpError(400, 'Das Ablaufdatum ist ungültig.');
+    if (validUntil < day && changed(validUntil, 'valid_until')) {
+      throw new HttpError(400, 'Das Ablaufdatum liegt in der Vergangenheit. Das wäre schon etwas gemein. 😅');
+    }
+  }
+  if (visibleFrom) {
+    if (!isDate(visibleFrom)) throw new HttpError(400, 'Das Datum bei „Sichtbar ab“ ist ungültig.');
+    if (changed(visibleFrom, 'visible_from')) {
+      if (visibleFrom < day) throw new HttpError(400, '„Sichtbar ab“ liegt in der Vergangenheit.');
+      if (existing && (existing.seen_at || existing.used > 0)) {
+        throw new HttpError(400, `${existing.to_name} hat den Gutschein schon gesehen. Verstecken geht nicht mehr. 😄`);
+      }
+    }
+    if (validUntil && validUntil < visibleFrom) {
+      throw new HttpError(400, 'Der Gutschein würde ablaufen, bevor er sichtbar wird. Das wäre fies. 😄');
+    }
+  }
+  return { title, description, finePrint, emoji, color, usesTotal, validUntil, visibleFrom };
 }
 
 function requireUser(user) {
@@ -404,7 +469,7 @@ async function handleApi(request, env, url) {
     const [vouchers, redemptions] = await env.DB.batch([
       env.DB.prepare(`${VOUCHER_SELECT} WHERE ${where} ORDER BY ${order}`).bind(...params),
       env.DB.prepare(`
-        SELECT r.voucher_id, r.redeemed_at FROM redemptions r
+        SELECT r.voucher_id, r.redeemed_at, r.by_user_id FROM redemptions r
         JOIN vouchers v ON v.id = r.voucher_id
         WHERE ${where} ORDER BY r.redeemed_at DESC`).bind(...params),
     ]);
@@ -412,7 +477,7 @@ async function handleApi(request, env, url) {
     const byVoucher = new Map();
     for (const r of redemptions.results) {
       if (!byVoucher.has(r.voucher_id)) byVoucher.set(r.voucher_id, []);
-      byVoucher.get(r.voucher_id).push(r.redeemed_at);
+      byVoucher.get(r.voucher_id).push(r);
     }
     const list = vouchers.results.map((v) =>
       serializeVoucher(v, env, byVoucher.get(v.id) || [], { isNew: !sent && !v.seen_at }));
@@ -428,41 +493,12 @@ async function handleApi(request, env, url) {
   if (path === '/api/vouchers' && method === 'POST') {
     const b = await readJson(request);
     const toUserId = Number(b.toUserId);
-    const title = clean(b.title);
-    const description = clean(b.description);
-    const finePrint = clean(b.finePrint);
-    const emoji = clean(b.emoji) || '🎁';
-    const color = COLORS.includes(b.color) ? b.color : 'peach';
-    const usesTotal = Number(b.usesTotal ?? 1);
-    const validUntil = clean(b.validUntil) || null;
-    const visibleFrom = clean(b.visibleFrom) || null;
-
     const recipient = Number.isInteger(toUserId)
       ? await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(toUserId).first()
       : null;
     if (!recipient) throw new HttpError(400, 'Für wen ist der Gutschein? Bitte jemanden auswählen.');
     if (toUserId === user.id) throw new HttpError(400, 'Gutscheine an dich selbst? Netter Versuch. 😄');
-    if (!title) throw new HttpError(400, 'Der Gutschein braucht einen Titel.');
-    if (title.length > 80) throw new HttpError(400, 'Der Titel darf höchstens 80 Zeichen lang sein.');
-    if (description.length > 600) throw new HttpError(400, 'Die Beschreibung darf höchstens 600 Zeichen lang sein.');
-    if (finePrint.length > 200) throw new HttpError(400, 'Das Kleingedruckte darf höchstens 200 Zeichen lang sein.');
-    if (emoji.length > 16) throw new HttpError(400, 'Bitte nur ein Emoji (oder zwei) verwenden.');
-    if (!Number.isInteger(usesTotal) || usesTotal < 0 || usesTotal > 99) {
-      throw new HttpError(400, 'Anzahl Einlösungen: 1 bis 99 (oder unbegrenzt).');
-    }
-    if (validUntil) {
-      if (!isDate(validUntil)) throw new HttpError(400, 'Das Ablaufdatum ist ungültig.');
-      if (validUntil < today(env)) {
-        throw new HttpError(400, 'Das Ablaufdatum liegt in der Vergangenheit. Das wäre schon etwas gemein. 😅');
-      }
-    }
-    if (visibleFrom) {
-      if (!isDate(visibleFrom)) throw new HttpError(400, 'Das Datum bei „Sichtbar ab“ ist ungültig.');
-      if (visibleFrom < today(env)) throw new HttpError(400, '„Sichtbar ab“ liegt in der Vergangenheit.');
-      if (validUntil && validUntil < visibleFrom) {
-        throw new HttpError(400, 'Der Gutschein würde ablaufen, bevor er sichtbar wird. Das wäre fies. 😄');
-      }
-    }
+    const { title, description, finePrint, emoji, color, usesTotal, validUntil, visibleFrom } = readVoucherFields(b, env);
 
     const res = await env.DB.prepare(`
       INSERT INTO vouchers (from_user_id, to_user_id, title, description, fine_print, emoji, color, uses_total, valid_until, visible_from, created_at)
@@ -476,32 +512,107 @@ async function handleApi(request, env, url) {
   if (redeemMatch && method === 'POST') {
     const id = Number(redeemMatch[1]);
     const v = await loadVoucher(env, id);
+    const isRecipient = v && v.row.to_user_id === user.id;
+    const isIssuer = v && v.row.from_user_id === user.id; // "als eingelöst markieren"
     // Noch versteckte Überraschungen gibt es für die beschenkte Person "noch nicht"
     const hidden = v && v.row.visible_from && v.row.visible_from > today(env);
-    if (!v || v.row.to_user_id !== user.id || hidden) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
-    if (v.row.valid_until && v.row.valid_until < today(env)) throw new HttpError(400, 'Dieser Gutschein ist leider abgelaufen. 😢');
+    if (!v || (!isRecipient && !isIssuer) || (isRecipient && hidden)) {
+      throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
+    }
+    if (isIssuer && hidden) {
+      throw new HttpError(400, 'Der Gutschein ist noch versteckt. Einlösen geht erst, wenn er sichtbar ist.');
+    }
+    // Die schenkende Person darf auch abgelaufene als eingelöst markieren (z. B. knapp vorher passiert)
+    if (isRecipient && v.row.valid_until && v.row.valid_until < today(env)) {
+      throw new HttpError(400, 'Dieser Gutschein ist leider abgelaufen. 😢');
+    }
 
     // In einem einzigen Statement prüfen und einfügen, damit Doppelklicks nicht zu viel einlösen
     const res = await env.DB.prepare(`
-      INSERT INTO redemptions (voucher_id, redeemed_at)
-      SELECT v.id, ? FROM vouchers v
+      INSERT INTO redemptions (voucher_id, redeemed_at, by_user_id)
+      SELECT v.id, ?, ? FROM vouchers v
       WHERE v.id = ?
         AND (v.uses_total = 0 OR (SELECT COUNT(*) FROM redemptions r WHERE r.voucher_id = v.id) < v.uses_total)`)
-      .bind(nowIso(), id).run();
+      .bind(nowIso(), user.id, id).run();
     if (!res.meta.changes) throw new HttpError(400, 'Dieser Gutschein ist schon aufgebraucht.');
 
     const updated = await loadVoucher(env, id);
     return json({ voucher: serializeVoucher(updated.row, env, updated.redemptions) });
   }
 
-  const deleteMatch = path.match(/^\/api\/vouchers\/(\d+)$/);
-  if (deleteMatch && method === 'DELETE') {
-    const id = Number(deleteMatch[1]);
+  const idMatch = path.match(/^\/api\/vouchers\/(\d+)$/);
+
+  // Einzelner Gutschein (zum Bearbeiten, nur für die schenkende Person)
+  if (idMatch && method === 'GET') {
+    const v = await loadVoucher(env, Number(idMatch[1]));
+    if (!v || v.row.from_user_id !== user.id) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
+    return json({ voucher: serializeVoucher(v.row, env, v.redemptions) });
+  }
+
+  if (idMatch && method === 'PUT') {
+    const id = Number(idMatch[1]);
+    const v = await loadVoucher(env, id);
+    if (!v || v.row.from_user_id !== user.id) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
+    const f = readVoucherFields(await readJson(request), env, v.row);
+    await env.DB.prepare(`
+      UPDATE vouchers SET title = ?, description = ?, fine_print = ?, emoji = ?, color = ?,
+                          uses_total = ?, valid_until = ?, visible_from = ?
+      WHERE id = ?`)
+      .bind(f.title, f.description, f.finePrint, f.emoji, f.color, f.usesTotal, f.validUntil, f.visibleFrom, id).run();
+    const updated = await loadVoucher(env, id);
+    return json({ voucher: serializeVoucher(updated.row, env, updated.redemptions) });
+  }
+
+  if (idMatch && method === 'DELETE') {
+    const id = Number(idMatch[1]);
     const v = await loadVoucher(env, id);
     if (!v || v.row.from_user_id !== user.id) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
     if (v.row.used > 0) throw new HttpError(400, 'Der wurde schon eingelöst. Zurückziehen gilt nicht mehr! 😏');
     await env.DB.prepare('DELETE FROM vouchers WHERE id = ? AND NOT EXISTS (SELECT 1 FROM redemptions WHERE voucher_id = ?)')
       .bind(id, id).run();
+    return json({ ok: true });
+  }
+
+  // --- Benachrichtigungen: "X hat Y eingelöst" für die jeweils andere Person ---
+
+  if (path === '/api/notifications' && method === 'GET') {
+    const { results } = await env.DB.prepare(`
+      SELECT r.id, r.redeemed_at, v.id AS voucher_id, v.title, v.emoji,
+             (COALESCE(r.by_user_id, v.to_user_id) = v.from_user_id) AS by_issuer,
+             u.display_name AS by_name
+      FROM redemptions r
+      JOIN vouchers v ON v.id = r.voucher_id
+      JOIN users u ON u.id = COALESCE(r.by_user_id, v.to_user_id)
+      WHERE r.acknowledged_at IS NULL
+        AND (v.from_user_id = ? OR v.to_user_id = ?)
+        AND COALESCE(r.by_user_id, v.to_user_id) != ?
+      ORDER BY r.redeemed_at`).bind(user.id, user.id, user.id).all();
+    return json({
+      notifications: results.map((n) => ({
+        id: n.id,
+        at: n.redeemed_at,
+        voucherId: n.voucher_id,
+        title: n.title,
+        emoji: n.emoji,
+        byName: n.by_name,
+        byIssuer: !!n.by_issuer,
+      })),
+    });
+  }
+
+  if (path === '/api/notifications/ack' && method === 'POST') {
+    const body = await readJson(request);
+    const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isInteger).slice(0, 200) : [];
+    if (ids.length) {
+      // Nur eigene Benachrichtigungen (Einlösungen der anderen Person) abhaken
+      await env.DB.prepare(`
+        UPDATE redemptions SET acknowledged_at = ?
+        WHERE id IN (${ids.map(() => '?').join(',')})
+          AND acknowledged_at IS NULL
+          AND voucher_id IN (SELECT id FROM vouchers WHERE from_user_id = ? OR to_user_id = ?)
+          AND COALESCE(by_user_id, (SELECT to_user_id FROM vouchers WHERE id = voucher_id)) != ?`)
+        .bind(nowIso(), ...ids, user.id, user.id, user.id).run();
+    }
     return json({ ok: true });
   }
 

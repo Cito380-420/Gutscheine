@@ -7,6 +7,8 @@ Kleine Webseite, um sich gegenseitig (herrlich unnötige) Gutscheine auszustelle
 - Einlösbar 1–99 Mal oder unbegrenzt, optional mit Ablaufdatum
 - Die beschenkte Person löst ein, die schenkende Person sieht wann
 - Zurückziehen geht nur, solange noch nichts eingelöst wurde
+- Wer einen Gutschein ausgestellt hat, kann ihn bearbeiten und selbst als eingelöst markieren
+- Popup beim nächsten Öffnen, wenn die andere Person etwas eingelöst hat
 - Überraschungen: Gutscheine erst ab einem bestimmten Datum sichtbar (z. B. Geburtstag)
 - Einstellungen: Anzeigename und Passwort ändern
 
