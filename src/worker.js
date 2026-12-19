@@ -540,6 +540,22 @@ async function handleApi(request, env, url) {
     return json({ voucher: serializeVoucher(updated.row, env, updated.redemptions) });
   }
 
+  // Letzte Einlösung rückgängig machen (nur die schenkende Person)
+  const undoMatch = path.match(/^\/api\/vouchers\/(\d+)\/redemptions\/last$/);
+  if (undoMatch && method === 'DELETE') {
+    const id = Number(undoMatch[1]);
+    const v = await loadVoucher(env, id);
+    if (!v || v.row.from_user_id !== user.id) throw new HttpError(404, 'Diesen Gutschein gibt es nicht (mehr).');
+    if (!v.row.used) throw new HttpError(400, 'Da gibt es nichts rückgängig zu machen. Der Gutschein ist noch nicht eingelöst.');
+    // Ein offenes Popup für diese Einlösung verschwindet damit automatisch mit
+    await env.DB.prepare(`
+      DELETE FROM redemptions
+      WHERE id = (SELECT id FROM redemptions WHERE voucher_id = ? ORDER BY redeemed_at DESC, id DESC LIMIT 1)`)
+      .bind(id).run();
+    const updated = await loadVoucher(env, id);
+    return json({ voucher: serializeVoucher(updated.row, env, updated.redemptions) });
+  }
+
   const idMatch = path.match(/^\/api\/vouchers\/(\d+)$/);
 
   // Einzelner Gutschein (zum Bearbeiten, nur für die schenkende Person)

@@ -209,6 +209,9 @@ function ticket(v, box, { preview = false } = {}) {
     if (v.status === 'open' && !v.hidden) {
       actions.push(h('button', { class: 'btn btn-outline btn-small', title: 'Ist schon passiert? Dann hier abhaken.', onclick: (e) => markRedeemed(v, e.currentTarget) }, '✓ Eingelöst'));
     }
+    if (v.used > 0) {
+      actions.push(h('button', { class: 'btn btn-outline btn-small', title: 'Letzte Einlösung rückgängig machen', onclick: () => undoRedeem(v) }, '↩ Rückgängig'));
+    }
     actions.push(h('a', { class: 'btn btn-outline btn-small', href: `#/bearbeiten/${v.id}` }, 'Bearbeiten'));
     if (v.used === 0) {
       actions.push(h('button', { class: 'btn btn-outline btn-small', onclick: () => withdraw(v) }, 'Zurückziehen'));
@@ -288,6 +291,24 @@ async function markRedeemed(v, button) {
     const rect = button.getBoundingClientRect();
     confetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
     toast(`Abgehakt! ${v.to.displayName} sieht das beim nächsten Öffnen.`);
+    render();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function undoRedeem(v) {
+  const last = v.redemptions[0];
+  const ok = await confirmDialog({
+    title: 'Einlösung rückgängig machen?',
+    text: `Die letzte Einlösung von „${v.title}“${last ? ` (${fmtDateTime(last.at)})` : ''} wird gelöscht. Der Gutschein ist danach wieder einlösbar.`,
+    confirm: 'Rückgängig machen',
+    cancel: 'Abbrechen',
+  });
+  if (!ok) return;
+  try {
+    await api('DELETE', `/api/vouchers/${v.id}/redemptions/last`);
+    toast('Rückgängig gemacht. ↩');
     render();
   } catch (err) {
     toast(err.message, 'error');
