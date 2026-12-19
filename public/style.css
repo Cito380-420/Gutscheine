@@ -254,6 +254,22 @@ a { color: inherit; }
   border: 2px solid var(--ink);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+/* Hover: Gutschein hebt sich leicht an und kippt ein bisschen */
+@media (hover: hover) {
+  .ticket:hover {
+    transform: translate(-3px, -4px) rotate(-0.8deg);
+    box-shadow: 8px 9px 0 var(--ink);
+  }
+  .ticket-grid .ticket:nth-child(even):hover { transform: translate(-3px, -4px) rotate(0.8deg); }
+  .ticket:hover .ticket-emoji { animation: ticket-wobble 0.5s ease; }
+}
+@keyframes ticket-wobble {
+  0%, 100% { transform: rotate(-6deg); }
+  35% { transform: rotate(-16deg) scale(1.12); }
+  70% { transform: rotate(4deg) scale(1.05); }
 }
 
 .ticket-stub {
